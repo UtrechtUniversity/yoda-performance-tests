@@ -6,11 +6,13 @@ import re
 import tempfile
 import os
 from urllib import response
-import gevent
 import logging
 import urllib3
 import time
 from locust import constant, HttpUser, task, tag,  LoadTestShape, between, events
+from config import BenchmarkConfig
+from requests.auth import HTTPBasicAuth
+
 
 from locust.runners import (
     LocalRunner,
@@ -21,37 +23,40 @@ from locust.runners import (
 )
 from locust.user.markov_taskset import (
     MarkovTaskSet,
-    transition,
     transitions,
 )
 
-
 logger = logging.getLogger(__name__)
 
-# Precompiled regex patterns
+# # Precompiled regex patterns
 CSRF_TOKEN_PATTERN = re.compile(r"tokenValue: '([a-zA-Z0-9._-]*)'")
-USERS_PER_STEP = int(os.getenv("USERS_PER_STEP", "1"))
-STEP_DURATION_SECONDS = int(os.getenv("STEP_DURATION_SECONDS", "30"))
-SPAWN_RATE = float(os.getenv("SPAWN_RATE", "2"))
-MAX_USERS = int(os.getenv("MAX_USERS", "200"))
+
+
+
+
+# USERS_PER_STEP = int(os.getenv("USERS_PER_STEP", "1"))
+# STEP_DURATION_SECONDS = int(os.getenv("STEP_DURATION_SECONDS", "30"))
+# SPAWN_RATE = float(os.getenv("SPAWN_RATE", "2"))
+# MAX_USERS = int(os.getenv("MAX_USERS", "200"))
+# Davrods_endpoint = DavrodsConfig.fqdn
 
 # Breaking-point definitions.
-MAX_P95_MS = int(os.getenv("MAX_P95_MS", "5000"))
-# MAX_P95_MS = int(os.getenv("MAX_P95_MS", "2000"))
-MAX_AVERAGE_MS = int(os.getenv("MAX_AVERAGE_MS", "3000"))
-MAX_FAILURE_RATIO = float(os.getenv("MAX_FAILURE_RATIO", "0.05"))
-NO_PROGRESS_SECONDS = 30
+# MAX_P95_MS = int(os.getenv("MAX_P95_MS", "5000"))
+# # MAX_P95_MS = int(os.getenv("MAX_P95_MS", "2000"))
+# MAX_AVERAGE_MS = int(os.getenv("MAX_AVERAGE_MS", "3000"))
+# MAX_FAILURE_RATIO = float(os.getenv("MAX_FAILURE_RATIO", "0.05"))
+# NO_PROGRESS_SECONDS = 30
 
 
 # Avoid stopping because of unstable statistics during the first few requests.
-MIN_REQUESTS_BEFORE_CHECK = int(
-    os.getenv("MIN_REQUESTS_BEFORE_CHECK", "50")
-)
+# MIN_REQUESTS_BEFORE_CHECK = int(
+#     os.getenv("MIN_REQUESTS_BEFORE_CHECK", "50")
+# )
 
 # A threshold must remain violated for several checks before stopping.
-CONSECUTIVE_BAD_CHECKS = int(
-    os.getenv("CONSECUTIVE_BAD_CHECKS", "3")
-)
+# CONSECUTIVE_BAD_CHECKS = int(
+#     os.getenv("CONSECUTIVE_BAD_CHECKS", "3")
+# )
 
 def create_temp_binary_file(size_mb: int) -> str:
     # Calculate the size in bytes
@@ -63,6 +68,58 @@ def create_temp_binary_file(size_mb: int) -> str:
         tmp_path = tmp.name
     return tmp_path
 
+
+# ################################################
+# class DavrodsUser(HttpUser):
+
+#     def __init__(self, *args, **kwargs):
+
+#         self.host = BenchmarkConfig.davrods.fqdn
+#         self.auth = HTTPBasicAuth(BenchmarkConfig.davrods.username, BenchmarkConfig.davrods.password)
+#         super().__init__(*args, **kwargs)
+
+
+#     @task
+#     @tag("davrods_download")
+#     def download(self):
+#         with self.client.get(
+#             f"{BenchmarkConfig.davrods.test_workdir}/upload.dat",
+#             auth=self.auth,
+#             name="davrods_download",
+#             stream=True,
+#             catch_response=True
+#         ) as response:
+#             if response.status_code == 200:
+#                 for chunk in response.iter_content(chunk_size=1024 * 1024):
+#                     pass
+#                 response.success()
+#             else:
+#                 response.failure(f"HTTP {response.status_code}")
+
+#     @task
+#     @tag("davrods_upload")
+#     def upload(self):
+#         temp_path = create_temp_binary_file(1   )
+#         with open(temp_path, "rb") as f:
+#             self.client.put(
+#                 f"{BenchmarkConfig.davrods.test_workdir}/upload.dat",
+#                 data=f,
+#                 auth=self.auth,
+#                 verify=False,
+#                 name="davrods_upload"
+#             )
+
+#     @task
+#     @tag("davrods_mkcol")
+#     def create_directory(self):
+#         self.client.request(
+#             "MKCOL",
+#             f"{BenchmarkConfig.davrods.test_workdir}/new_directory",
+#             auth=self.auth,
+#             verify=False,
+#             name="davrods_mkcol"
+#         )
+################################################
 class YodaPortalUser(HttpUser):
     # This class is meant to be subclassed, this is indicated by setting the class variable 'abstract' to True
     abstract = True
@@ -76,14 +133,16 @@ class YodaPortalUser(HttpUser):
     download_index: int = 0
     download_files: list[str] = []
     def on_start(self) -> None:
-        env_config = self.environment.parsed_options.environment
+        # env_config = self.environment.parsed_options.environment
+        # self.config = self.environment.benchmark_config
 
         # Disable insecure connection warning.
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        self.download_dir = env_config['portal']['download_dir']
-        url = f"{env_config['portal']['fqdn']}/user/login"
-        self.username = os.getenv("test_username")
-        password = os.getenv("test_password")
+        self.download_dir = BenchmarkConfig.portal.download_dir
+        url = f"{BenchmarkConfig.portal.fqdn}/user/login"
+
+        self.username = BenchmarkConfig.portal.username
+        password = BenchmarkConfig.portal.password
 
         try:
             # Retrieve the login CSRF token.
@@ -119,7 +178,7 @@ class YodaPortalUser(HttpUser):
             self.portal_csrf = csrf
             self.portal_session_cookie = session_cookie
             # get list of files in download folder
-            status, body  = self.api_request("browse_folder", {"coll":f"/{env_config['irods']['zone']}/home/{self.download_dir}","offset":0,"limit":200,"sort_order":"asc","sort_on":"name","space":"Space.RESEARCH"})
+            status, body  = self.api_request("browse_folder", {"coll":f"/{BenchmarkConfig.irods.zone}/home/{self.download_dir}","offset":0,"limit":200,"sort_order":"asc","sort_on":"name","space":"Space.RESEARCH"})
             folder_info = json.loads(body)
             if status != 200:
                 print(f"Portal: could not list files in download folder for user <{self.username}>, response was: {folder_info}")
@@ -143,18 +202,18 @@ class YodaPortalUser(HttpUser):
             return None
 
     def on_stop(self) -> None:
-        env_config = self.environment.parsed_options.environment
-        url = f"{env_config['portal']['fqdn']}/user/logout"
+        # env_config = self.environment.parsed_options.environment
+        url = f"{BenchmarkConfig.portal.fqdn}/user/logout"
         self.client.get(url, verify=False)
         print(f"Portal: logout for user <{self.username}>")
 
     def api_request(self, request: str, data: dict[str, str]) -> tuple[int, dict[str, str]]:
-        env_config = self.environment.parsed_options.environment
+        # env_config = self.environment.parsed_options.environment
 
         # Make API request.
-        url = f"{env_config['portal']['fqdn']}/api/{request}"
+        url = f"{BenchmarkConfig.portal.fqdn}/api/{request}"
         files = {'csrf_token': (None, self.portal_csrf), 'data': (None, json.dumps(data))}
-        headers = {'referer': env_config['portal']['fqdn']}
+        headers = {'referer': BenchmarkConfig.portal.fqdn}
         print(f"API: processing request <{request}> for user <{self.username}> with data <{data}>")
 
         with self.client.post(
@@ -173,19 +232,27 @@ class YodaPortalUser(HttpUser):
             if status in (200, 201, 202, 204):
                 response.success()
             else:
+                if request == "resource_monthly_category_stats":
+                    print ("---------------------------                 failure                -----------------------------")
+                    print(f"Resource monthly category stats request failed for user <{self.username}>")
+                    print(
+                        f"DEBUG input data = {data!r}",
+                        flush=True
+                    )
+
                 response.failure(
-                    f"Upload failed: HTTP {status}; body={body[:300]}"
+                    f" {request} failed: HTTP {status}; body={body[:300]}"
             )
 
         return response.status_code, body
 
     def upload_data(self, file, folder,file_content):
-        env_config = self.environment.parsed_options.environment
+        # env_config = self.environment.parsed_options.environment
         # Disable insecure connection warning.
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
         # Make POST request.
-        url = f"{env_config['portal']['fqdn']}/research/upload"
+        url = f"{BenchmarkConfig.portal.fqdn}/research/upload"
 
         # filename = os.path.basename(file)
 
@@ -203,7 +270,7 @@ class YodaPortalUser(HttpUser):
                 "file": (file, file_content)}
 
         cookies={'__Host-session': self.portal_session_cookie}
-        headers = {'referer': url}
+        headers = {'referer': BenchmarkConfig.portal.fqdn}
         with self.client.post(
             url,
             headers=headers,
@@ -248,7 +315,7 @@ class YodaPortalUser(HttpUser):
         temp_file_path = create_temp_binary_file(1)
 
         #target_folder = "research-default-0"
-        target_folder = env_config['irods']['test_workdir']
+        target_folder = BenchmarkConfig.irods.test_workdir
         filename = os.path.basename(temp_file_path)
         with open(temp_file_path, "rb") as f:
             content = f.read()
@@ -257,9 +324,9 @@ class YodaPortalUser(HttpUser):
 
     @tag("browse")
     def browse(self, folder: str = None) -> None:
-        env_config = self.environment.parsed_options.environment
+        # env_config = self.environment.parsed_options.environment
         if folder is None:
-            folder = f"/{env_config['irods']['zone']}/home/{self.download_dir}"
+            folder = f"/{BenchmarkConfig.irods.zone}/home/{BenchmarkConfig.portal.download_dir}"
             print(f"folder is:{folder}")
         status, body  = self.api_request("browse_folder", {"coll": folder,"offset":0,"limit":200,"sort_order":"asc","sort_on":"name","space":"Space.RESEARCH"})
         if status != 200:
@@ -269,7 +336,7 @@ class YodaPortalUser(HttpUser):
             folder_info = json.loads(body)
             # print(f"Portal: list of files in download folder for user <{self.username}>: {folder_info}")
             self.download_files = [
-                f"/{self.download_dir}/{item['name']}"
+                f"/{BenchmarkConfig.portal.download_dir}/{item['name']}"
                 for item in folder_info["data"]["items"]
                 if item["type"] == "data"
             ]
@@ -279,8 +346,17 @@ class YodaPortalUser(HttpUser):
 
     @tag("download")
     def download(self):
-        if self.download_index >= len(self.download_files): self.download_index = 0
+        if self.download_index >= len(self.download_files):
+            self.download_index = 0
+            print ("----------------          ATTENTION               ------")
+            print("Download index reset to 0")
+        else:
+            print ("----------------          ATTENTION               ------")
+            print(f"Download index is {self.download_index} of {len(self.download_files)}")
+
         filepath = self.download_files[self.download_index]
+        print ("----------------          ATTENTION               ------")
+        print(f"Downloading file: {filepath}")
         self.download_index = self.download_index + 1
         start = time.perf_counter()
         with self.client.get(
@@ -289,9 +365,16 @@ class YodaPortalUser(HttpUser):
             name="download",
             stream=True,
             catch_response=True,
+            verify=False,
         ) as response:
             first_byte_time = None
             total_bytes = 0
+            print(f"status={response.status_code}")
+            print(f"raw={response.raw}")
+            print(f"error={getattr(response, 'error', None)}")
+            print(f"url={response.url}")
+
+
             for chunk in response.iter_content(chunk_size=64 * 1024):
                 if first_byte_time is None:
                     first_byte_time = time.perf_counter()
@@ -318,11 +401,43 @@ class YodaPortalUser(HttpUser):
                 )
                 print(f"Download failed: HTTP {status}; for {filepath}")
 
-
+    @tag("create_group")
+    def create_group(self):
+        self.api_request("create_group" , {
+            "group_name": f"research-benchmark{self.group_number:04d}",
+            "group_description": "",
+            "group_schema_id": "default-3",
+            "group_expiration_date": "",
+            "group_data_classification": "unspecified",
+            "group_category": "surf",
+            "group_subcategory": "subsurf",
+            "group_sram_co": False
+        })
 # ============================================================
 # RESEARCHER
 # ============================================================
+
+
+# class FillDBJourney(SequentialTaskSet):
+
+#     def on_start(self):
+#         self.group_number = 1
+
+#     def create_group(self):
+#         self.user.create_group()
+#         self.group_number += 1
+
+
+
+
+
 class ResearcherJourney(MarkovTaskSet):
+
+    # @transitions({
+    #     "browse": 1
+    # })
+    # def browse(self):
+    #     self.user.browse()
 
     @transitions({
         "browse": 6,
@@ -405,3 +520,29 @@ class Manager(YodaPortalUser):
     weight = 1
     tasks = [ManagerJourney]
     wait_time = between(3, 20)
+
+
+# class DavrodsJourney(MarkovTaskSet):
+
+
+#     # @transitions({
+#     #     "browse": 6,
+#     #     "download": 3,
+#     #     "upload":3,
+#     # })
+#     # def download(self):
+#     #     self.user.download()
+
+#     @transitions({
+#         # "browse": 6,
+#         # "download": 3,
+#         "upload": 3,
+#     })
+#     def upload(self):
+#         self.user.upload()
+
+# class Davrods_user(DavrodsUser):
+
+#     weight = 100
+#     tasks = [DavrodsJourney]
+#     wait_time = between(1, 3)

@@ -20,32 +20,7 @@ from locust.runners import (
 from locust import LoadTestShape
 from locust import events
 logger = logging.getLogger(__name__)
-
-
-# Precompiled regex patterns
-CSRF_TOKEN_PATTERN = re.compile(r"tokenValue: '([a-zA-Z0-9._-]*)'")
-USERS_PER_STEP = int(os.getenv("USERS_PER_STEP", "1"))
-STEP_DURATION_SECONDS = int(os.getenv("STEP_DURATION_SECONDS", "30"))
-SPAWN_RATE = float(os.getenv("SPAWN_RATE", "2"))
-MAX_USERS = int(os.getenv("MAX_USERS", "200"))
-
-# Breaking-point definitions.
-MAX_P95_MS = int(os.getenv("MAX_P95_MS", "5000"))
-# MAX_P95_MS = int(os.getenv("MAX_P95_MS", "2000"))
-MAX_AVERAGE_MS = int(os.getenv("MAX_AVERAGE_MS", "3000"))
-MAX_FAILURE_RATIO = float(os.getenv("MAX_FAILURE_RATIO", "0.05"))
-NO_PROGRESS_SECONDS = 30
-
-# Avoid stopping because of unstable statistics during the first few requests.
-MIN_REQUESTS_BEFORE_CHECK = int(
-    os.getenv("MIN_REQUESTS_BEFORE_CHECK", "50")
-)
-
-# A threshold must remain violated for several checks before stopping.
-CONSECUTIVE_BAD_CHECKS = int(
-    os.getenv("CONSECUTIVE_BAD_CHECKS", "3")
-)
-
+from config import BenchmarkConfig, initialize_config
 
 
 
@@ -79,18 +54,17 @@ class BreakingPointShape(LoadTestShape):
     """
 
     def tick(self):
+        # self.config = self.runner.environment.benchmark_config
+
         run_time = self.get_run_time()
 
-        step_number = int(run_time // STEP_DURATION_SECONDS) + 1
-        target_users = step_number * USERS_PER_STEP
+        step_number = int(run_time // BenchmarkConfig.load.step_duration_seconds) + 1
+        target_users = BenchmarkConfig.load.initial_users + step_number * BenchmarkConfig.load.users_per_step
 
-        if target_users > MAX_USERS:
+        if target_users > BenchmarkConfig.load.max_users:
             return None
 
-        return target_users, SPAWN_RATE
-
-
-
+        return target_users, BenchmarkConfig.load.spawn_rate
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +77,7 @@ def breaking_point_monitor(environment):
     last_progress_time = time.monotonic()
     response_count = 0
     response_period = 0
+
     while environment.runner.state not in {
         STATE_STOPPING,
         STATE_STOPPED,
@@ -117,7 +92,7 @@ def breaking_point_monitor(environment):
         if response_count > 0:
             last_progress_time = time.monotonic()
 
-        if response_period >= NO_PROGRESS_SECONDS and response_count == 0:
+        if response_period >= BenchmarkConfig.load.no_progress_seconds and response_count == 0:
             logging.error(
                 "Stopping: no requests completed for %.5f seconds",
                 response_period,
@@ -134,7 +109,7 @@ def breaking_point_monitor(environment):
 
 
 
-        if stats.num_requests < MIN_REQUESTS_BEFORE_CHECK:
+        if stats.num_requests < BenchmarkConfig.load.min_requests_before_check:
             continue
 
         p95_ms = stats.get_response_time_percentile(0.95)
@@ -164,21 +139,21 @@ def breaking_point_monitor(environment):
 
         reasons = []
 
-        if p95_ms > MAX_P95_MS:
+        if p95_ms > BenchmarkConfig.load.max_p95_ms:
             reasons.append(
-                f"p95 {p95_ms:.0f} ms > {MAX_P95_MS} ms"
+                f"p95 {p95_ms:.0f} ms > {BenchmarkConfig.load.max_p95_ms} ms"
             )
 
-        if average_ms > MAX_AVERAGE_MS:
+        if average_ms > BenchmarkConfig.load.max_average_ms:
             reasons.append(
                 f"average {average_ms:.0f} ms > "
-                f"{MAX_AVERAGE_MS} ms"
+                f"{BenchmarkConfig.load.max_average_ms} ms"
             )
 
-        if failure_ratio > MAX_FAILURE_RATIO:
+        if failure_ratio > BenchmarkConfig.load.max_failure_ratio:
             reasons.append(
                 f"failure ratio {failure_ratio:.2%} > "
-                f"{MAX_FAILURE_RATIO:.2%}"
+                f"{BenchmarkConfig.load.max_failure_ratio:.2%}"
             )
 
         if reasons:
@@ -187,14 +162,14 @@ def breaking_point_monitor(environment):
             logger.warning(
                 "Threshold violation %s/%s at %s users: %s",
                 consecutive_bad_checks,
-                CONSECUTIVE_BAD_CHECKS,
+                BenchmarkConfig.load.consecutive_bad_checks,
                 current_users,
                 "; ".join(reasons),
             )
         else:
             consecutive_bad_checks = 0
 
-        if consecutive_bad_checks >= CONSECUTIVE_BAD_CHECKS:
+        if consecutive_bad_checks >= BenchmarkConfig.load.consecutive_bad_checks:
             logger.error(
                 "BREAKING POINT reached at approximately %s users: %s",
                 current_users,
@@ -213,7 +188,7 @@ def start_breaking_point_monitor(environment, **kwargs):
     Only monitor aggregate statistics on the local runner or master.
     Do not start a separate monitor on every distributed worker.
     """
-    print("------------------------------------------------------------------------------------")
+    print("******************************************************************************")
     print(f"Starting breaking point monitor for runner type: {type(environment.runner)}")
     if isinstance(environment.runner, (LocalRunner, MasterRunner)):
         gevent.spawn(breaking_point_monitor, environment)
@@ -257,3 +232,8 @@ def on_quitting(environment, **kwargs):
 @events.quit.add_listener
 def on_quit(exit_code, **kwargs):
     print("EVENT: quit", exit_code)
+
+@events.init.add_listener
+def on_locust_init(environment, **kwargs):
+    raw_config = environment.parsed_options.environment
+    initialize_config(raw_config)

@@ -7,6 +7,7 @@ import tempfile
 import irods.keywords as kw
 from irods.session import iRODSSession
 from locust import constant, events, task, User
+from config import BenchmarkConfig
 
 
 def create_temp_binary_file(size_mb: int) -> str:
@@ -20,7 +21,7 @@ def create_temp_binary_file(size_mb: int) -> str:
     return tmp_path
 
 
-def get_credentials(ctx, environment, user_credentials):
+def get_credentials(ctx, user_credentials):
     # Try to get the username from env
     # otherwise, try to get it from the attr set from the stage config, ultimately fall back to the user: reseacher (from the yoda test data)
     if os.getenv('test_username'):
@@ -36,7 +37,7 @@ def get_credentials(ctx, environment, user_credentials):
         password = next((x["password"] for x in user_credentials if x["username"] == selected_user), None)
     else:
         password = "test"
-    
+
     return selected_user, password
 
 
@@ -51,24 +52,24 @@ class IrodsBaseUser(User):
 
 class IrodsUploadUser(IrodsBaseUser):
     def on_start(self) -> None:
-        env_config = self.environment.parsed_options.environment
+        # config = self.environment.benchmark_config
         if hasattr(self.environment.parsed_options, "user_credentials"):
             users = self.environment.parsed_options.user_credentials
         else:
             users = None
-        username, password = get_credentials(self, env_config, users)
+        username, password = get_credentials(self, users)
         self.irods = iRODSSession(
-            host=env_config['irods']['host'],
-            port=env_config['irods']['port'],
+            host=BenchmarkConfig.irods.host,
+            port=BenchmarkConfig.irods.port,
             user=username,
             password=password,
-            zone=env_config['irods']['zone'],
+            zone = BenchmarkConfig.irods.zone,
             configure=True,
-            **env_config['irods']['session-options']
+            **BenchmarkConfig.irods.session_options
         )
         # create a file to upload
         self.temp_file_path = create_temp_binary_file(getattr(self, "file_size_mb", 1))
-        self.remote_file_path = f"/{env_config['irods']['zone']}/home/{env_config['irods']['test_workdir']}/{os.path.basename(self.temp_file_path)}"
+        self.remote_file_path = f"/{BenchmarkConfig.irods.zone}/home/{BenchmarkConfig.irods.test_workdir}/{os.path.basename(self.temp_file_path)}"
         print(f"Temporary file for upload user created (size = {self.file_size_mb} mb): {self.temp_file_path}")
 
     def on_stop(self) -> None:
@@ -90,28 +91,28 @@ class IrodsUploadUser(IrodsBaseUser):
 
 class IrodsDownloadUser(IrodsBaseUser):
     def on_start(self) -> None:
-        env_config = self.environment.parsed_options.environment
+        # config = self.environment.benchmark_config
         if hasattr(self.environment.parsed_options, "user_credentials"):
             users = self.environment.parsed_options.user_credentials
         else:
             users = None
-        username, password = get_credentials(self, env_config, users)
+        username, password = get_credentials(self, users)
         self.irods = iRODSSession(
-            host=env_config['irods']['host'],
-            port=env_config['irods']['port'],
+            host=BenchmarkConfig.irods.host,
+            port=BenchmarkConfig.irods.port,
             user=username,
             password=password,
-            zone=env_config['irods']['zone'],
+            zone=BenchmarkConfig.irods.zone,
             configure=True,
-            **env_config['irods']['session-options']
+            **BenchmarkConfig.irods.session_options
         )
         # create a file to download
         self.temp_file_path = create_temp_binary_file(getattr(self, "file_size_mb", 1))
-        self.remote_file_path = f"/{env_config['irods']['zone']}/home/{env_config['irods']['test_workdir']}/{os.path.basename(self.temp_file_path)}"
+        self.remote_file_path = f"/{BenchmarkConfig.irods.zone}/home/{BenchmarkConfig.irods.test_workdir}/{os.path.basename(self.temp_file_path)}"
         print(f"Temporary file for download user created (size = {self.file_size_mb} mb): {self.remote_file_path}")
 
         self.irods.data_objects.put(self.temp_file_path, self.remote_file_path, **{kw.FORCE_FLAG_KW: True})
-        print(f"Temporary file for download user uploaded to yoda: {self.remote_file_path}")
+        print(f"Temporary file for download user uploaded to irods: {self.remote_file_path}")
 
     def on_stop(self) -> None:
         try:
